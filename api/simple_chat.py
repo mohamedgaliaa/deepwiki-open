@@ -3,7 +3,6 @@ import os
 from typing import List, Optional
 from urllib.parse import unquote
 
-import google.generativeai as genai
 from adalflow.components.model_client.ollama_client import OllamaClient
 from adalflow.core.types import ModelType
 from fastapi import FastAPI, HTTPException
@@ -63,7 +62,7 @@ class ChatCompletionRequest(BaseModel):
     type: Optional[str] = Field("github", description="Type of repository (e.g., 'github', 'gitlab', 'bitbucket')")
 
     # model parameters
-    provider: str = Field("google", description="Model provider (google, openai, openrouter, ollama, bedrock, azure)")
+    provider: str = Field("openai", description="Model provider (openai, openrouter, ollama, bedrock, azure, dashscope)")
     model: Optional[str] = Field(None, description="Model name for the specified provider")
 
     language: Optional[str] = Field("en", description="Language for content generation (e.g., 'en', 'ja', 'zh', 'es', 'kr', 'vi')")
@@ -432,15 +431,41 @@ async def chat_completions_stream(request: ChatCompletionRequest):
                 model_kwargs=model_kwargs,
                 model_type=ModelType.LLM
             )
+        elif request.provider == "dashscope":
+            logger.info(f"Using DashScope with model: {request.model}")
+
+            # Initialize DashScope client
+            from api.dashscope_client import DashscopeClient
+            model = DashscopeClient()
+            model_kwargs = {
+                "model": request.model,
+                "stream": True,
+                "temperature": model_config["temperature"],
+                "top_p": model_config["top_p"]
+            }
+
+            api_kwargs = model.convert_inputs_to_api_kwargs(
+                input=prompt,
+                model_kwargs=model_kwargs,
+                model_type=ModelType.LLM
+            )
         else:
-            # Initialize Google Generative AI model
-            model = genai.GenerativeModel(
-                model_name=model_config["model"],
-                generation_config={
-                    "temperature": model_config["temperature"],
-                    "top_p": model_config["top_p"],
-                    "top_k": model_config["top_k"]
-                }
+            # Unknown provider, default to OpenAI
+            logger.warning(f"Unknown provider '{request.provider}', defaulting to OpenAI")
+            model_config = get_model_config("openai", request.model)
+            model = OpenAIClient()
+            model_kwargs = {
+                "model": request.model or model_config["model_kwargs"]["model"],
+                "stream": True,
+                "temperature": model_config["model_kwargs"].get("temperature", 0.7)
+            }
+            if "top_p" in model_config["model_kwargs"]:
+                model_kwargs["top_p"] = model_config["model_kwargs"]["top_p"]
+
+            api_kwargs = model.convert_inputs_to_api_kwargs(
+                input=prompt,
+                model_kwargs=model_kwargs,
+                model_type=ModelType.LLM
             )
 
         # Create a streaming response
@@ -514,13 +539,37 @@ async def chat_completions_stream(request: ChatCompletionRequest):
                     except Exception as e_azure:
                         logger.error(f"Error with Azure AI API: {str(e_azure)}")
                         yield f"\nError with Azure AI API: {str(e_azure)}\n\nPlease check that you have set the AZURE_OPENAI_API_KEY, AZURE_OPENAI_ENDPOINT, and AZURE_OPENAI_VERSION environment variables with valid values."
+                elif request.provider == "dashscope":
+                    try:
+                        response = await model.acall(api_kwargs=api_kwargs, model_type=ModelType.LLM)
+                        # Handle streaming response from DashScope
+                        async for chunk in response:
+                            choices = getattr(chunk, "choices", [])
+                            if len(choices) > 0:
+                                delta = getattr(choices[0], "delta", None)
+                                if delta is not None:
+                                    text = getattr(delta, "content", None)
+                                    if text is not None:
+                                        yield text
+                    except Exception as e_dashscope:
+                        logger.error(f"Error with DashScope API: {str(e_dashscope)}")
+                        yield f"\nError with DashScope API: {str(e_dashscope)}\n"
                 else:
-                    # Generate streaming response
-                    response = model.generate_content(prompt, stream=True)
-                    # Stream the response
-                    for chunk in response:
-                        if hasattr(chunk, 'text'):
-                            yield chunk.text
+                    # Default to OpenAI for unknown providers
+                    try:
+                        response = await model.acall(api_kwargs=api_kwargs, model_type=ModelType.LLM)
+                        # Handle streaming response from OpenAI
+                        async for chunk in response:
+                            choices = getattr(chunk, "choices", [])
+                            if len(choices) > 0:
+                                delta = getattr(choices[0], "delta", None)
+                                if delta is not None:
+                                    text = getattr(delta, "content", None)
+                                    if text is not None:
+                                        yield text
+                    except Exception as e_openai:
+                        logger.error(f"Error with OpenAI API: {str(e_openai)}")
+                        yield f"\nError with OpenAI API: {str(e_openai)}\n"
 
             except Exception as e_outer:
                 logger.error(f"Error in streaming response: {str(e_outer)}")
@@ -649,23 +698,37 @@ async def chat_completions_stream(request: ChatCompletionRequest):
                                 logger.error(f"Error with Azure AI API fallback: {str(e_fallback)}")
                                 yield f"\nError with Azure AI API fallback: {str(e_fallback)}\n\nPlease check that you have set the AZURE_OPENAI_API_KEY, AZURE_OPENAI_ENDPOINT, and AZURE_OPENAI_VERSION environment variables with valid values."
                         else:
-                            # Initialize Google Generative AI model
-                            model_config = get_model_config(request.provider, request.model)
-                            fallback_model = genai.GenerativeModel(
-                                model_name=model_config["model"],
-                                generation_config={
-                                    "temperature": model_config["model_kwargs"].get("temperature", 0.7),
-                                    "top_p": model_config["model_kwargs"].get("top_p", 0.8),
-                                    "top_k": model_config["model_kwargs"].get("top_k", 40)
+                            # Default fallback to OpenAI
+                            try:
+                                logger.warning(f"Provider '{request.provider}' not supported in fallback, using OpenAI")
+                                fallback_model_config = get_model_config("openai", request.model)
+                                fallback_model = OpenAIClient()
+                                fallback_model_kwargs = {
+                                    "model": request.model or fallback_model_config["model_kwargs"]["model"],
+                                    "stream": True,
+                                    "temperature": fallback_model_config["model_kwargs"].get("temperature", 0.7)
                                 }
-                            )
+                                if "top_p" in fallback_model_config["model_kwargs"]:
+                                    fallback_model_kwargs["top_p"] = fallback_model_config["model_kwargs"]["top_p"]
 
-                            # Get streaming response using simplified prompt
-                            fallback_response = fallback_model.generate_content(simplified_prompt, stream=True)
-                            # Stream the fallback response
-                            for chunk in fallback_response:
-                                if hasattr(chunk, 'text'):
-                                    yield chunk.text
+                                fallback_api_kwargs = fallback_model.convert_inputs_to_api_kwargs(
+                                    input=simplified_prompt,
+                                    model_kwargs=fallback_model_kwargs,
+                                    model_type=ModelType.LLM
+                                )
+
+                                fallback_response = await fallback_model.acall(api_kwargs=fallback_api_kwargs, model_type=ModelType.LLM)
+                                async for chunk in fallback_response:
+                                    choices = getattr(chunk, "choices", [])
+                                    if len(choices) > 0:
+                                        delta = getattr(choices[0], "delta", None)
+                                        if delta is not None:
+                                            text = getattr(delta, "content", None)
+                                            if text is not None:
+                                                yield text
+                            except Exception as e_fallback:
+                                logger.error(f"Error with OpenAI API fallback: {str(e_fallback)}")
+                                yield f"\nError with OpenAI API fallback: {str(e_fallback)}\n"
                     except Exception as e2:
                         logger.error(f"Error in fallback streaming response: {str(e2)}")
                         yield f"\nI apologize, but your request is too large for me to process. Please try a shorter query or break it into smaller parts."

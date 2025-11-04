@@ -375,7 +375,7 @@ def prepare_data_pipeline(embedder_type: str = None, is_ollama_embedder: bool = 
     Creates and returns the data transformation pipeline.
 
     Args:
-        embedder_type (str, optional): The embedder type ('openai', 'google', 'ollama').
+        embedder_type (str, optional): The embedder type ('openai', 'ollama').
                                      If None, will be determined from configuration.
         is_ollama_embedder (bool, optional): DEPRECATED. Use embedder_type instead.
                                            If None, will be determined from configuration.
@@ -403,7 +403,7 @@ def prepare_data_pipeline(embedder_type: str = None, is_ollama_embedder: bool = 
         # Use Ollama document processor for single-document processing
         embedder_transformer = OllamaDocumentProcessor(embedder=embedder)
     else:
-        # Use batch processing for OpenAI and Google embedders
+        # Use batch processing for OpenAI embedder
         batch_size = embedder_config.get("batch_size", 500)
         embedder_transformer = ToEmbeddings(
             embedder=embedder, batch_size=batch_size

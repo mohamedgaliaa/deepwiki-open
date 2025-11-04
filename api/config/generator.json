@@ -1,5 +1,5 @@
 {
-  "default_provider": "google",
+  "default_provider": "openai",
   "providers": {
     "dashscope": {
       "default_model": "qwen-plus",
@@ -16,27 +16,6 @@
         "deepseek-r1": {
           "temperature": 0.7,
           "top_p": 0.8
-        }
-      }
-    },
-    "google": {
-      "default_model": "gemini-2.5-flash",
-      "supportsCustomModel": true,
-      "models": {
-        "gemini-2.5-flash": {
-          "temperature": 1.0,
-          "top_p": 0.8,
-          "top_k": 20
-        },
-        "gemini-2.5-flash-lite": {
-          "temperature": 1.0,
-          "top_p": 0.8,
-          "top_k": 20
-        },
-        "gemini-2.5-pro": {
-          "temperature": 1.0,
-          "top_p": 0.8,
-          "top_k": 20
         }
       }
     },
